@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>飞机大战 - HTML小游戏</title>
+<style>
+  html,body{
+    margin:0;padding:0;height:100%;
+    background:#0b1020;
+    font-family:"PingFang SC","Microsoft YaHei",sans-serif;
+    overflow:hidden;
+    display:flex;align-items:center;justify-content:center;
+  }
+  #wrap{
+    position:relative;
+    width:min(100vw, 420px);
+    height:min(100vh, 700px);
+    box-shadow:0 0 30px rgba(0,180,255,.25);
+    border-radius:10px;
+    overflow:hidden;
+    background:#06101f;
+  }
+  canvas{display:block;width:100%;height:100%;touch-action:none;}
+  #tip{
+    position:absolute;left:0;right:0;bottom:8px;
+    text-align:center;color:#7ea6c6;font-size:12px;
+    pointer-events:none;letter-spacing:1px;
+  }
+  #startPanel{
+    position:absolute;inset:0;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    background:rgba(4,10,22,.88);color:#e6f3ff;text-align:center;padding:20px;
+  }
+  #startPanel h1{font-size:26px;margin:0 0 8px;letter-spacing:4px;color:#4dd2ff;}
+  #startPanel p{font-size:13px;color:#9ab7cd;line-height:1.9;margin:0 0 18px;}
+  #startBtn{
+    padding:12px 42px;border:none;border-radius:24px;cursor:pointer;
+    background:linear-gradient(135deg,#22c1ff,#0a84ff);color:#fff;
+    font-size:16px;letter-spacing:3px;box-shadow:0 6px 18px rgba(0,140,255,.45);
+  }
+  #startBtn:active{transform:scale(.97);}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="tip">拖动屏幕移动 · 自动开火</div>
+  <div id="startPanel">
+    <h1>飞 机 大 战</h1>
+    <p>拖动屏幕或按 ← → 移动战机<br>战机自动开火 · 击落敌机得分<br>被撞击一次损失一颗生命</p>
+    <button id="startBtn">开始游戏</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var W = 420, H = 700;
+  canvas.width = W;
+  canvas.height = H;
+
+  var panel = document.getElementById('startPanel');
+  var startBtn = document.getElementById('startBtn');
+
+  var player, bullets, enemies, particles, stars;
+  var score, lives, playing, frame, fireTimer, spawnTimer, gameOver;
+
+  function reset(){
+    player = {x: W/2, y: H-90, w: 42, h: 52, speed: 6};
+    bullets = [];
+    enemies = [];
+    particles = [];
+    score = 0;
+    lives = 3;
+    frame = 0;
+    fireTimer = 0;
+    spawnTimer = 0;
+    gameOver = false;
+    playing = true;
+    stars = [];
+    for (var i=0;i<60;i++){
+      stars.push({x:Math.random()*W, y:Math.random()*H, r:Math.random()*1.6+0.4, s:Math.random()*2+0.6});
+    }
+  }
+  reset();
+
+  var keys = {};
+  document.addEventListener('keydown', function(e){
+    keys[e.key] = true;
+    if(e.key === ' ' || e.key.indexOf('Arrow') === 0) e.preventDefault();
+  });
+  document.addEventListener('keyup', function(e){ keys[e.key] = false; });
+
+  var dragging = false, dragX = 0;
+  function pointer(e){
+    var rect = canvas.getBoundingClientRect();
+    var cx = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+    return cx * (W / rect.width);
+  }
+  canvas.addEventListener('touchstart', function(e){ dragging = true; dragX = pointer(e); e.preventDefault(); }, {passive:false});
+  canvas.addEventListener('touchmove', function(e){ if(dragging) dragX = pointer(e); e.preventDefault(); }, {passive:false});
+  canvas.addEventListener('touchend', function(){ dragging = false; });
+  canvas.addEventListener('mousedown', function(e){ dragging = true; dragX = pointer(e); });
+  canvas.addEventListener('mousemove', function(e){ if(dragging) dragX = pointer(e); });
+  canvas.addEventListener('mouseup', function(){ dragging = false; });
+  canvas.addEventListener('mouseleave', function(){ dragging = false; });
+
+  function spawnEnemy(){
+    var kinds = [
+      {w:36,h:42,hp:1,color:'#ff6b6b',speed:2.2},
+      {w:28,h:34,hp:1,color:'#ffd166',speed:3.2},
+      {w:46,h:52,hp:3,color:'#c792ea',speed:1.6}
+    ];
+    var k = kinds[Math.floor(Math.random()*kinds.length)];
+    enemies.push({
+      x: Math.random()*(W-k.w-10)+5,
+      y: -k.h-10,
+      w: k.w, h: k.h,
+      hp: k.hp, maxhp: k.hp,
+      color: k.color,
+      speed: k.speed + Math.random()*0.6,
+      sway: Math.random()*Math.PI*2
+    });
+  }
+
+  function shoot(){
+    bullets.push({x: player.x - 2, y: player.y - 18, w: 5, h: 16, vy: -9});
+    bullets.push({x: player.x - 2, y: player.y - 18, w: 5, h: 16, vy: -9});
+  }
+
+  function boom(x, y, color){
+    for (var i=0;i<14;i++){
+      var a = Math.random()*Math.PI*2, sp = Math.random()*3+1;
+      particles.push({x:x, y:y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp, life:28, color:color});
+    }
+  }
+
+  function hit(a, b){
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function drawShip(){
+    var x = player.x, y = player.y;
+    ctx.save();
+    ctx.translate(x, y);
+    // 机身
+    ctx.fillStyle = '#4dd2ff';
+    ctx.beginPath();
+    ctx.moveTo(0, -26);
+    ctx.lineTo(9, 2);
+    ctx.lineTo(9, 16);
+    ctx.lineTo(-9, 16);
+    ctx.lineTo(-9, 2);
+    ctx.closePath();
+    ctx.fill();
+    // 机翼
+    ctx.fillStyle = '#0a84ff';
+    ctx.beginPath();
+    ctx.moveTo(-9, 0); ctx.lineTo(-22, 16); ctx.lineTo(-9, 14); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(9, 0); ctx.lineTo(22, 16); ctx.lineTo(9, 14); ctx.closePath(); ctx.fill();
+    // 驾驶舱
+    ctx.fillStyle = '#e8f7ff';
+    ctx.beginPath();
+    ctx.ellipse(0, -6, 4.5, 8, 0, 0, Math.PI*2);
+    ctx.fill();
+    // 尾焰
+    ctx.fillStyle = 'rgba(255,190,60,' + (0.55 + Math.random()*0.4) + ')';
+    ctx.beginPath();
+    ctx.moveTo(-4, 16); ctx.lineTo(0, 16 + 8 + Math.random()*8); ctx.lineTo(4, 16);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawEnemy(e){
+    ctx.save();
+    ctx.translate(e.x + e.w/2, e.y + e.h/2);
+    ctx.fillStyle = e.color;
+    ctx.beginPath();
+    ctx.moveTo(0, e.h/2);          // 机头朝下
+    ctx.lineTo(e.w/2, -e.h/4);
+    ctx.lineTo(e.w/5, -e.h/2);
+    ctx.lineTo(-e.w/5, -e.h/2);
+    ctx.lineTo(-e.w/2, -e.h/4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.75)';
+    ctx.beginPath();
+    ctx.arc(0, -e.h/6, e.w/9, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+    if (e.maxhp > 1){
+      ctx.fillStyle = 'rgba(255,255,255,.35)';
+      ctx.fillRect(e.x, e.y - 6, e.w, 3);
+      ctx.fillStyle = '#7ef7a0';
+      ctx.fillRect(e.x, e.y - 6, e.w * (e.hp/e.maxhp), 3);
+    }
+  }
+
+  function update(){
+    frame++;
+
+    // 星空背景
+    for (var i=0;i<stars.length;i++){
+      var s = stars[i];
+      s.y += s.s;
+      if (s.y > H){ s.y = -2; s.x = Math.random()*W; }
+    }
+
+    if (!playing){
+      // 爆炸粒子继续衰减
+      updateParticles();
+      return;
+    }
+
+    // 玩家移动
+    if (dragging){
+      player.x += (dragX - player.x) * 0.35;
+    }
+    if (keys['ArrowLeft'] || keys['a']) player.x -= player.speed;
+    if (keys['ArrowRight'] || keys['d']) player.x += player.speed;
+    player.x = Math.max(24, Math.min(W-24, player.x));
+
+    // 自动开火
+    fireTimer++;
+    if (fireTimer % 12 === 0) shoot();
+
+    // 子弹
+    for (var b=bullets.length-1;b>=0;b--){
+      bullets[b].y += bullets[b].vy;
+      if (bullets[b].y + bullets[b].h < 0) bullets.splice(b,1);
+    }
+
+    // 敌机
+    spawnTimer++;
+    if (spawnTimer % Math.max(28 - Math.floor(frame/300)*4, 14) === 0) spawnEnemy();
+
+    for (var e=enemies.length-1;e>=0;e--){
+      var en = enemies[e];
+      en.y += en.speed;
+      en.sway += 0.04;
+      en.x += Math.sin(en.sway) * 0.6;
+      en.x = Math.max(2, Math.min(W-en.w-2, en.x));
+
+      if (en.y > H + 20){ enemies.splice(e,1); continue; }
+
+      // 子弹碰撞
+      for (var bi=bullets.length-1;bi>=0;bi--){
+        if (hit(bullets[bi], en)){
+          bullets.splice(bi,1);
+          en.hp--;
+          if (en.hp <= 0){
+            boom(en.x + en.w/2, en.y + en.h/2, en.color);
+            score += en.maxhp === 1 ? 10 : 30;
+            enemies.splice(e,1);
+          }
+          break;
+        }
+      }
+      if (enemies[e] !== en) continue;
+
+      // 撞机
+      if (hit({x:player.x-16, y:player.y-24, w:32, h:44}, en)){
+        boom(en.x + en.w/2, en.y + en.h/2, en.color);
+        boom(player.x, player.y, '#4dd2ff');
+        enemies.splice(e,1);
+        lives--;
+        if (lives <= 0){
+          playing = false;
+          gameOver = true;
+        }
+      }
+    }
+
+    updateParticles();
+  }
+
+  function updateParticles(){
+    for (var i=particles.length-1;i>=0;i--){
+      var p = particles[i];
+      p.x += p.vx; p.y += p.vy;
+      p.vx *= 0.96; p.vy *= 0.96;
+      p.life--;
+      if (p.life <= 0) particles.splice(i,1);
+    }
+  }
+
+  function draw(){
+    // 背景
+    var g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#06101f');
+    g.addColorStop(1,'#0d2340');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+
+    // 星星
+    for (var i=0;i<stars.length;i++){
+      var s = stars[i];
+      ctx.fillStyle = 'rgba(180,220,255,' + (0.25 + s.r/3) + ')';
+      ctx.fillRect(s.x, s.y, s.r, s.r);
+    }
+
+    if (playing) drawShip();
+
+    // 敌机
+    for (var e=0;e<enemies.length;e++) drawEnemy(enemies[e]);
+
+    // 子弹
+    for (var b=0;b<bullets.length;b++){
+      var bl = bullets[b];
+      var lg = ctx.createLinearGradient(0, bl.y, 0, bl.y+bl.h);
+      lg.addColorStop(0,'#fff2a8');
+      lg.addColorStop(1,'#ff9f1a');
+      ctx.fillStyle = lg;
+      ctx.fillRect(bl.x, bl.y, bl.w, bl.h);
+    }
+
+    // 粒子
+    for (var p=0;p<particles.length;p++){
+      var pt = particles[p];
+      ctx.globalAlpha = Math.max(pt.life/28, 0);
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 2.4, 0, Math.PI*2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // 抬头显示
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 18px "PingFang SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('分数 ' + score, 16, 30);
+
+    // 生命值
+    for (var l=0;l<lives;l++){
+      ctx.fillStyle = '#ff6b6b';
+      ctx.beginPath();
+      var hx = W - 24 - l*22, hy = 24;
+      ctx.moveTo(hx, hy - 6);
+      ctx.bezierCurveTo(hx+9, hy-14, hx+14, hy-2, hx, hy+7);
+      ctx.bezierCurveTo(hx-14, hy-2, hx-9, hy-14, hx, hy-6);
+      ctx.fill();
+    }
+
+    // 游戏结束
+    if (gameOver){
+      ctx.fillStyle = 'rgba(4,10,22,.82)';
+      ctx.fillRect(0,0,W,H);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#4dd2ff';
+      ctx.font = '700 30px "PingFang SC", sans-serif';
+      ctx.fillText('游戏结束', W/2, H/2 - 50);
+      ctx.fillStyle = '#e6f3ff';
+      ctx.font = '20px "PingFang SC", sans-serif';
+      ctx.fillText('本次得分：' + score, W/2, H/2 + 4);
+      ctx.fillStyle = '#8fb6cf';
+      ctx.font = '15px "PingFang SC", sans-serif';
+      ctx.fillText('点击屏幕重新开始', W/2, H/2 + 56);
+    }
+  }
+
+  function loop(){
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  startBtn.addEventListener('click', function(){
+    panel.style.display = 'none';
+    reset();
+  });
+
+  canvas.addEventListener('click', function(){
+    if (gameOver){
+      reset();
+      gameOver = false;
+    }
+  });
+
+  loop();
+})();
+</script>
+</body>
+</html>
